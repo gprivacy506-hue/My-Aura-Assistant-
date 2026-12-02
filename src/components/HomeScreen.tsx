@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Settings, WifiOff, AlertCircle, X, RefreshCw, Shield, ArrowLeft } from 'lucide-react';
+import { Settings, WifiOff, AlertCircle, X, RefreshCw, Shield, ArrowLeft, MonitorUp, MonitorOff } from 'lucide-react';
 import type {
   AssistantSettings,
   ChatAttachment,
@@ -163,6 +163,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const [isLiveMuted, setIsLiveMuted] = useState(false);
   const [liveUserCaption, setLiveUserCaption] = useState('');
   const [liveAiCaption, setLiveAiCaption] = useState('');
+  const [isScreenSharing, setIsScreenSharing] = useState(false);
+  const [dualModeOverride, setDualModeOverride] = useState<'normal' | 'private' | null>(null);
 
   // Shared refs for Web Audio & Live WS (avoids stale closures inside callbacks)
   const audioLevelRef = useRef<number>(0);
@@ -217,6 +219,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const liveReconnectAttemptRef = useRef<number>(0);
   const liveActiveRef = useRef<boolean>(false);
   const liveGreetedThisSessionRef = useRef<boolean>(false);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const screenVideoRef = useRef<HTMLVideoElement | null>(null);
+  const screenCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const screenFrameTimerRef = useRef<number | null>(null);
+  const isScreenSharingRef = useRef<boolean>(false);
 
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
@@ -231,6 +238,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
   const lastVoiceDetectedAtRef = useRef<number>(0);
   const matureUnlockTokenRef = useRef<string | null>(matureUnlockToken);
   matureUnlockTokenRef.current = matureUnlockToken;
+  const isPrivacyModeRef = useRef<boolean>(isPrivacyMode);
+  isPrivacyModeRef.current = isPrivacyMode;
   const lastLiveModeRef = useRef<string>(settings.assistantMode);
   const lastLiveLanguageRef = useRef<string>(settings.preferredLanguage);
   const lastLiveVoiceRef = useRef<string>(settings.voiceName);
@@ -627,6 +636,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           body: JSON.stringify({
             history: historySnapshot,
             prompt: cleanPrompt,
+            isPrivacyMode: Boolean(isPrivacyModeRef.current),
             attachments: pendingAttachments.map((a) => ({
               name: a.name,
               mimeType: a.mimeType,
@@ -680,7 +690,11 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
                 text?: string;
                 done?: boolean;
                 error?: string;
+                dualMode?: 'normal' | 'private';
               };
+              if (parsed.dualMode === 'private' || parsed.dualMode === 'normal') {
+                setDualModeOverride(parsed.dualMode);
+              }
               if (parsed.error) {
                 throw new Error(parsed.error);
               }
@@ -1596,12 +1610,89 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     }
   }, [onPersistMessage]);
 
+  const stopScreenShare = useCallback((notifyLive = true) => {
+    if (screenFrameTimerRef.current) {
+      window.clearInterval(screenFrameTimerRef.current);
+      screenFrameTimerRef.current = null;
+    }
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((track) => {
+        try {
+          track.onended = null;
+          track.stop();
+        } catch {
+          // Ignore track stop errors
+        }
+      });
+      screenStreamRef.current = null;
+    }
+    if (screenVideoRef.current) {
+      try {
+        screenVideoRef.current.pause();
+        screenVideoRef.current.srcObject = null;
+      } catch {
+        // Ignore cleanup errors
+      }
+      screenVideoRef.current = null;
+    }
+    isScreenSharingRef.current = false;
+    setIsScreenSharing(false);
+    if (notifyLive && liveSetupReadyRef.current && liveWsRef.current?.readyState === WebSocket.OPEN) {
+      liveWsRef.current.send(JSON.stringify({ type: 'screen_share_status', active: false }));
+    }
+  }, []);
+
+  const captureAndSendScreenFrame = useCallback(() => {
+    const video = screenVideoRef.current;
+    const ws = liveWsRef.current;
+    if (
+      !isScreenSharingRef.current ||
+      !video ||
+      !ws ||
+      !liveSetupReadyRef.current ||
+      ws.readyState !== WebSocket.OPEN ||
+      video.videoWidth === 0 ||
+      video.videoHeight === 0
+    ) {
+      return;
+    }
+
+    const maxDim = 1024;
+    const scale = Math.min(1, maxDim / Math.max(video.videoWidth, video.videoHeight));
+    const width = Math.max(1, Math.round(video.videoWidth * scale));
+    const height = Math.max(1, Math.round(video.videoHeight * scale));
+
+    const canvas = screenCanvasRef.current ?? document.createElement('canvas');
+    screenCanvasRef.current = canvas;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    ctx.drawImage(video, 0, 0, width, height);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+    const base64 = dataUrl.split(',')[1];
+    if (base64) {
+      ws.send(
+        JSON.stringify({
+          type: 'screen_frame',
+          data: base64,
+          mimeType: 'image/jpeg',
+        }),
+      );
+    }
+  }, []);
+
   const stopLiveSession = useCallback(
     async (nextState: 'disconnected' | 'error' = 'disconnected') => {
       liveUserClosingRef.current = nextState === 'disconnected';
       liveActiveRef.current = false;
       if (nextState === 'disconnected') {
         liveGreetedThisSessionRef.current = false;
+        setDualModeOverride(null);
+        stopScreenShare(false);
       }
       cleanupLiveResources();
       await persistPendingLiveTranscripts();
@@ -1615,7 +1706,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       setLiveState(nextState);
       setOrbState('idle');
     },
-    [cleanupLiveResources, persistPendingLiveTranscripts],
+    [cleanupLiveResources, persistPendingLiveTranscripts, stopScreenShare],
   );
 
   const mapMicErrorToFriendlyMessage = (err: unknown): string => {
@@ -1824,6 +1915,8 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
           body: JSON.stringify({
             uid: activeProfile.uid,
             settings: settingsRef.current,
+            isPrivacyMode: Boolean(isPrivacyModeRef.current),
+            isScreenSharing: isScreenSharingRef.current,
             user: {
               uid: activeProfile.uid,
               displayName: activeProfile.displayName,
@@ -2011,11 +2104,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               liveGreetedThisSessionRef.current = true;
               ws.send(JSON.stringify({ type: 'trigger_greeting', isReconnect: wasReconnect }));
             }
+            if (isScreenSharingRef.current && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'screen_share_status', active: true }));
+              window.setTimeout(captureAndSendScreenFrame, 250);
+            }
             window.setTimeout(() => {
               if (liveActiveRef.current && liveSetupReadyRef.current) {
                 setLiveState((prev) => (prev === 'connected' ? 'listening' : prev));
               }
             }, 350);
+          } else if (payload.type === 'dual_mode_state') {
+            const nextMode = (payload as { mode?: string }).mode;
+            if (nextMode === 'private' || nextMode === 'normal') {
+              setDualModeOverride(nextMode);
+            }
+            return;
           } else if (payload.type === 'live_input_warning' && payload.message) {
             setErrorBanner(sanitizeUiErrorMessage(payload.message));
             return;
@@ -2203,6 +2306,81 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
     setIsLiveMuted(next);
   };
 
+  const handleToggleScreenShare = async () => {
+    if (isScreenSharingRef.current) {
+      stopScreenShare(true);
+      return;
+    }
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.getDisplayMedia !== 'function') {
+      setErrorBanner(
+        'Live screen sharing is not supported in this mobile browser. Tap the paperclip icon to send a screenshot or photo instead.',
+      );
+      return;
+    }
+
+    setErrorBanner(null);
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 1280 },
+          frameRate: { ideal: 2, max: 5 },
+        },
+        audio: false,
+      });
+
+      const videoTrack = stream.getVideoTracks()[0];
+      if (!videoTrack) {
+        stream.getTracks().forEach((t) => t.stop());
+        setErrorBanner('No screen video track was detected.');
+        return;
+      }
+
+      screenStreamRef.current = stream;
+      isScreenSharingRef.current = true;
+      setIsScreenSharing(true);
+
+      videoTrack.onended = () => {
+        stopScreenShare(true);
+      };
+
+      const video = document.createElement('video');
+      video.muted = true;
+      video.playsInline = true;
+      video.srcObject = stream;
+      screenVideoRef.current = video;
+
+      video.onloadedmetadata = () => {
+        void video.play().catch(() => {});
+        captureAndSendScreenFrame();
+      };
+      void video.play().catch(() => {});
+
+      if (screenFrameTimerRef.current) {
+        window.clearInterval(screenFrameTimerRef.current);
+      }
+      screenFrameTimerRef.current = window.setInterval(() => {
+        captureAndSendScreenFrame();
+      }, 1000);
+
+      if (liveActiveRef.current && liveSetupReadyRef.current && liveWsRef.current?.readyState === WebSocket.OPEN) {
+        liveWsRef.current.send(JSON.stringify({ type: 'screen_share_status', active: true }));
+        window.setTimeout(captureAndSendScreenFrame, 200);
+      } else if (!liveActiveRef.current && !liveLockRef.current) {
+        void startLiveSession(false);
+      }
+    } catch (err) {
+      const name = err instanceof DOMException ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'AbortError') {
+        return;
+      }
+      setErrorBanner(
+        'Unable to start live screen sharing on this device. Tap the paperclip icon to share screenshots instead.',
+      );
+    }
+  };
+
   // Wire live controls to parent ref so floating bar in Settings/Profile can control the call
   if (liveControlsRef) {
     liveControlsRef.current = {
@@ -2283,6 +2461,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
       liveActiveRef.current = false;
       stopVoiceRecordingCleanup();
       stopTtsPlayback();
+      stopScreenShare(false);
       cleanupLiveResources();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2380,9 +2559,15 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         )}
 
         <div className="flex items-center gap-2">
-          {isPrivacyMode && <Shield className="h-4 w-4 text-blue-500" />}
+          {(isPrivacyMode || dualModeOverride === 'private') && (
+            <Shield className="h-4 w-4 text-blue-500" />
+          )}
           <span className="font-display text-base font-semibold tracking-tight text-slate-900 dark:text-white truncate max-w-[60%]">
-            {isPrivacyMode ? 'Privacy Mode' : settings.assistantName}
+            {isPrivacyMode
+              ? 'Privacy Mode'
+              : dualModeOverride === 'private'
+                ? `${settings.assistantName} · Private`
+                : settings.assistantName}
           </span>
         </div>
 
@@ -2553,6 +2738,21 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
               {orbStatusCaption}
             </p>
 
+            {isScreenSharing && (
+              <div className="mt-3 inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 text-xs font-medium">
+                <MonitorUp className="h-3.5 w-3.5" />
+                <span>Sharing screen live</span>
+                <button
+                  type="button"
+                  onClick={() => stopScreenShare(true)}
+                  className="ml-1 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-sky-500/20 hover:bg-sky-500/30 text-sky-100 text-[11px] cursor-pointer"
+                >
+                  <MonitorOff className="h-3 w-3" />
+                  <span>Stop</span>
+                </button>
+              </div>
+            )}
+
             {/* Live Talking Real-Time Captions */}
             {isLiveActive && settings.liveCaptions && (liveUserCaption || liveAiCaption) && (
               <div className="mt-4 max-w-md w-full rounded-2xl bg-white/80 dark:bg-[#131924]/80 border border-slate-200/80 dark:border-slate-800/80 p-4 text-left space-y-2">
@@ -2598,6 +2798,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         isLiveActive={isLiveActive}
         liveState={liveState}
         isLiveMuted={isLiveMuted}
+        isScreenSharing={isScreenSharing}
         isSending={isSending}
         inputText={inputText}
         attachments={attachments}
@@ -2623,6 +2824,7 @@ export const HomeScreen: React.FC<HomeScreenProps> = ({
         onToggleVoiceInput={() => void handleToggleVoiceInput()}
         onToggleLiveMode={() => void handleToggleLiveMode()}
         onToggleLiveMute={handleToggleLiveMute}
+        onToggleScreenShare={() => void handleToggleScreenShare()}
         onAddFiles={(files) => void handleAddFiles(files)}
         onRemoveAttachment={(id) =>
           setAttachments((prev) => prev.filter((a) => a.id !== id))

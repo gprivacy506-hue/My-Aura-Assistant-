@@ -625,7 +625,33 @@ test('SettingsScreen uses custom dark floating selectors with zero native HTML s
   assert.match(settingsSrc, /SettingsFloatingSelect/);
 });
 
+test('Dual-Mode override helpers and buildSystemInstruction support Normal Mode, Private Mode, and Live Screen Sharing', async () => {
+  const {
+    matchesPrivateOverridePassphrase,
+    matchesSwitchToNormalCommand,
+    stripPrivateOverridePassphrase,
+  } = await import('./assistantLogic');
 
+  assert.equal(matchesPrivateOverridePassphrase('Aura Override 007'), true);
+  assert.equal(matchesPrivateOverridePassphrase('please activate private mode code 007'), true);
+  assert.equal(matchesPrivateOverridePassphrase('activate private mode'), false);
+  assert.equal(matchesSwitchToNormalCommand('Switch to Normal Mode'), true);
+  assert.equal(stripPrivateOverridePassphrase('Aura Override 007 check this'), 'check this');
 
+  const normalPrompt = buildSystemInstruction(DEFAULT_SETTINGS, {
+    isPrivacyMode: false,
+    isScreenSharing: true,
+  });
+  assert.match(normalPrompt, /LIVE SCREEN SHARING & VISUAL GUIDANCE/);
+  assert.match(normalPrompt, /LIVE SCREEN SHARE ACTIVE RIGHT NOW/);
+  assert.match(normalPrompt, /CURRENT DUAL-MODE STATE: NORMAL MODE \(Default\)/);
 
-
+  const privatePrompt = buildSystemInstruction(DEFAULT_SETTINGS, {
+    isPrivacyMode: true,
+    isScreenSharing: true,
+  });
+  assert.match(privatePrompt, /CURRENT DUAL-MODE STATE: PRIVATE MODE \(Owner-Only Mode\) IS ACTIVE/);
+  assert.match(privatePrompt, /Zero Judgment & Non-Negative Stance/);
+  assert.match(privatePrompt, /Direct & Unfiltered Execution/);
+  assert.match(privatePrompt, /Screen Privacy/);
+});

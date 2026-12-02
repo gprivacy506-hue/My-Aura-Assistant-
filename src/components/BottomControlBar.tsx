@@ -19,6 +19,8 @@ import {
   AlertCircle,
   Check,
   Lock,
+  MonitorUp,
+  MonitorOff,
 } from 'lucide-react';
 import type { ChatAttachment, LiveConnectionState, MicSttStatus } from '../types/assistant';
 import { formatDuration, formatFileSize } from '../utils/assistantLogic';
@@ -32,6 +34,7 @@ interface BottomControlBarProps {
   isLiveActive: boolean;
   liveState?: LiveConnectionState;
   isLiveMuted: boolean;
+  isScreenSharing?: boolean;
   isSending: boolean;
   inputText: string;
   attachments: ChatAttachment[];
@@ -51,6 +54,7 @@ interface BottomControlBarProps {
   onToggleVoiceInput: () => void;
   onToggleLiveMode: () => void;
   onToggleLiveMute: () => void;
+  onToggleScreenShare?: () => void;
   onAddFiles: (files: FileList | null) => void;
   onRemoveAttachment: (id: string) => void;
 }
@@ -63,6 +67,7 @@ export const BottomControlBar: React.FC<BottomControlBarProps> = ({
   isLiveActive,
   liveState = 'disconnected',
   isLiveMuted,
+  isScreenSharing = false,
   isSending,
   inputText,
   attachments,
@@ -81,6 +86,7 @@ export const BottomControlBar: React.FC<BottomControlBarProps> = ({
   onToggleVoiceInput,
   onToggleLiveMode,
   onToggleLiveMute,
+  onToggleScreenShare,
   onAddFiles,
   onRemoveAttachment,
 }) => {
@@ -226,6 +232,38 @@ export const BottomControlBar: React.FC<BottomControlBarProps> = ({
                   <div className="text-xs text-slate-400">PDF, text, CSV, JSON, docs</div>
                 </div>
               </button>
+              {onToggleScreenShare && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttachMenuOpen(false);
+                    onToggleScreenShare();
+                  }}
+                  className="w-full min-h-[44px] px-3 rounded-xl flex items-center gap-3 text-left hover:bg-slate-800/80 transition-colors cursor-pointer"
+                >
+                  <span
+                    className={`h-8 w-8 rounded-lg flex items-center justify-center shrink-0 ${
+                      isScreenSharing
+                        ? 'bg-emerald-500/20 text-emerald-400'
+                        : 'bg-sky-500/15 text-sky-400'
+                    }`}
+                  >
+                    {isScreenSharing ? (
+                      <MonitorOff className="h-4 w-4" />
+                    ) : (
+                      <MonitorUp className="h-4 w-4" />
+                    )}
+                  </span>
+                  <div>
+                    <div className="text-sm font-medium text-white">
+                      {isScreenSharing ? 'Stop Screen Share' : 'Share Live Screen'}
+                    </div>
+                    <div className="text-xs text-slate-400">
+                      Real-time visual screen guidance
+                    </div>
+                  </div>
+                </button>
+              )}
             </div>
           </div>
         </>
@@ -249,6 +287,12 @@ export const BottomControlBar: React.FC<BottomControlBarProps> = ({
                     : 'Live'}
               </span>
             )}
+            {isScreenSharing && (
+              <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-sky-500/15 text-sky-300 border border-sky-500/30 shrink-0">
+                <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+                Screen
+              </span>
+            )}
             {isRecordingVoice && (
               <span className="flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-red-500/15 text-red-400 border border-red-500/30 font-mono">
                 <span className="h-1.5 w-1.5 rounded-full bg-red-400" />
@@ -259,6 +303,25 @@ export const BottomControlBar: React.FC<BottomControlBarProps> = ({
 
           {/* Quick utility controls */}
           <div className="flex items-center gap-1.5 shrink-0">
+            {onToggleScreenShare && (
+              <button
+                type="button"
+                onClick={onToggleScreenShare}
+                aria-label={isScreenSharing ? 'Stop screen sharing' : 'Share phone screen live'}
+                title={isScreenSharing ? 'Stop screen sharing' : 'Share live screen'}
+                className={`h-8 w-8 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  isScreenSharing
+                    ? 'bg-sky-500/20 text-sky-300 border border-sky-500/50'
+                    : 'text-slate-400 hover:text-white hover:bg-slate-800/80'
+                }`}
+              >
+                {isScreenSharing ? (
+                  <MonitorOff className="h-4 w-4" />
+                ) : (
+                  <MonitorUp className="h-4 w-4" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setAttachMenuOpen((o) => !o)}
