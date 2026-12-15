@@ -1,0 +1,27 @@
+apply plugin: 'com.android.application'
+
+android {
+    namespace 'com.gprivacy506.myauraassistant'
+    compileSdk 23
+    buildToolsVersion '29.0.3'
+
+    defaultConfig {
+        applicationId 'com.gprivacy506.myauraassistant'
+        minSdk 23
+        targetSdk 23
+        versionCode 1
+        versionName '1.0'
+    }
+
+    buildTypes {
+        debug {
+            debuggable true
+            minifyEnabled false
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
